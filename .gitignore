@@ -1,0 +1,24 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local configuration (copy config.example.jsonc to config.jsonc)
+config.jsonc
+
+# Runtime data, output and logs
+data/*
+!data/sample-event.json
+output/
+state/
+logs/
+backup/
+feedback.json
+
+# Local AI run logs and backups
+.claude-run-*
+.claude-brief-*
+*.zip

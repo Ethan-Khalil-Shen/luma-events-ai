@@ -1,0 +1,193 @@
+// Luma London AI —— 规则配置
+// 格式是 JSON；注释必须单独占一行、以 // 开头；每项后面要逗号，但每组最后一项后面不能有逗号。
+// 改完后下一次运行就生效：每次运行都会重新读取配置，不用重新安装。
+// 安装后起作用的是 ~/Library/Application Support/LumaLondonAI/config.jsonc；项目文件夹里的 config.example.jsonc 只是安装用的模板。
+{
+  "sources": {
+    // Luma 城市页和话题分类的 slug
+    "city_slug": "london",
+    "topic_slug": "ai",
+    // 话题分类按这个坐标找附近的活动（伦敦市中心）
+    "center": {"lat": 51.5074, "lon": -0.1278},
+    "timezone": "Europe/London",
+    // 大伦敦范围（经纬度框）：框外的活动不要
+    "area_bbox": {"south": 51.28, "north": 51.70, "west": -0.52, "east": 0.34},
+    "area_name_zh": "伦敦",
+    // 时间窗：今天加往后多少天，按伦敦时间整日算（14 = 今天到第 14 天的 23:59），几点运行都一样。
+    // 离线重新生成沿用上次联网抓取时的时间窗，所以改这一项要等下次联网运行才生效。
+    "days_ahead": 14,
+    // 已经开始但还没结束的活动也列出来（精选里会排除来不及赶到的）
+    "include_ongoing": true,
+    // 纯线上活动默认不列；改成 true 才会列出
+    "include_online": false,
+    "page_size": 50
+  },
+
+  "travel": {
+    // 出发地（TfL 用邮编，不带空格）
+    "origin_label": "Central London, SW1A 1AA",
+    "origin_short": "Central London",
+    "tfl_from": "SW1A1AA",
+    // 公共交通单程上限（分钟），超过的不进精选
+    "max_minutes": 60,
+    // 距开始不到「路程 + 这么多分钟」的，算来不及
+    "too_late_buffer_minutes": 15,
+    // 可选：TfL 免费 app key（在 api-portal.tfl.gov.uk 注册后得到）。留空是匿名使用；
+    // 2026 年 12 月起匿名查询常被 TfL 拒绝（403）：程序会重试两次，还不行就请 Claude 估一个路程（页面标「AI 估计」，
+    // 见最后的 ai.estimate_routes），Claude 也没给时才显示「路程未知」；下次运行会再问 TfL，查到了就换成 TfL 的结果。
+    "tfl_app_key": ""
+  },
+
+  "picks": {
+    // 每晚精选几场（时间互不重叠）
+    "count": 5,
+    // 同一类目标（如黑客松）最多占几场精选；候选不够多样时会自动放宽
+    "max_same_goal": 3,
+    // 「其他值得考虑」最多几场，最低几星
+    "also_worth": 10,
+    "also_worth_min_stars": 3,
+    // 每场精选下面列几个「同时段备选」，最低几星
+    "alternatives_per_pick": 2,
+    "alternative_min_stars": 3,
+    // 可参加时段；空列表 = 任何时间都行。
+    // 例：[{"days": ["mon","tue","wed","thu","fri"], "from": "17:30", "to": "23:59"}, {"days": ["sat","sun"], "from": "09:00", "to": "23:59"}]
+    "available_times": []
+  },
+
+  "audience": {
+    // 你现在是不是学生：true / false / null（不确定）。默认 false。
+    // true：「面向学生」的活动可以进精选；false：不进精选；null：不排除，只在卡片上提醒你确认。
+    "is_student": false,
+    // 你所在的学校，默认留空。填了以后，「仅限该校学生」的活动可以进精选，「仅限别的学校」的不进精选。
+    // 写活动描述里常见的英文名或缩写，例如 ["Example", "EXU"]；写 "Example" 也能认出 "Example College London"。
+    "schools": [],
+    // 标题或描述提到女性（如 Women in AI）的活动是否可以进精选。
+    // true：可以进，卡片上仍提示「可能仅限女性或以女性为主」，报名前自己看描述确认；false：不进精选。
+    "women_events_ok": true
+  },
+
+  // 以下情况的活动不进精选（仍保留在「全部活动」里并注明原因）；改成 false 就不排除
+  "exclude_from_picks": {
+    "paid": true,
+    "unlock_code": true,
+    "sold_out_no_waitlist": true,
+    // 已满、只能排候补的（2026-12-06 起不进精选，仍可出现在「其他值得考虑」和同时段备选里）
+    "waitlist": true,
+    "women_only": true,
+    "other_school_only": true,
+    "students_only_if_not_student": true,
+    "members_only": true,
+    "executive_only": true,
+    "invite_only": true,
+    "over_travel_limit": true,
+    "livestream_only": true,
+    "low_ai_relevance": true,
+    "too_late": true,
+    "disliked": true,
+    "outside_available_times": true
+  },
+
+  // 邀请制、已满可候补的活动虽然不进精选，但可以出现在「其他值得考虑」和同时段备选里（会注明）
+  "allow_in_also_worth": {
+    "invite_only": true,
+    "waitlist": true
+  },
+
+  // 你的目标（下面是通用示例，可以按需修改）。规则初评按这些关键词打分：
+  // strong = 强信号，weak = 弱信号；标题里出现比描述里出现分量重。weight 调整各目标的比重。
+  // 写法是不区分大小写的正则片段，例如 "co-?founders?" 同时匹配 cofounder / co-founders。
+  "goals": [
+    {
+      "key": "founders",
+      "label": "认识创始人和创业者",
+      "tag": "创业交流",
+      "weight": 1.0,
+      "strong": ["co-?founders?", "cofounders?", "founder matching", "find (a |your )?co-?founder", "team formation", "demo day", "founders?"],
+      "weak": ["start-?ups?", "entrepreneurs?", "pitch(es|ing)?", "accelerators?", "incubators?", "investors?", "VCs?", "venture", "angels?", "builders?", "Y ?Combinator", "YC", "Entrepreneurs First", "operators?", "scale-?ups?"]
+    },
+    {
+      "key": "tech",
+      "label": "动手的 AI 技术内容",
+      "tag": "技术干货",
+      "weight": 1.0,
+      "strong": ["workshops?", "hands[- ]on", "deep[- ]dives?", "paper club", "paper reading", "reading group", "technical", "engineers?", "engineering", "developers?", "devs", "open[- ]source", "PyTorch", "in production", "evals?", "evaluations?", "fine[- ]tun(e|ing)", "inference", "RAG", "MCP", "architectures?", "live coding", "code[- ]along", "researchers?", "benchmarks?", "SDKs?"],
+      "weak": ["build(ing|ers)?", "code", "coding", "Python", "demos?", "talks?", "meetups?", "agents?", "LLMs?", "models?", "infra(structure)?", "GPUs?", "APIs?", "research"]
+    },
+    {
+      "key": "hackathon",
+      "label": "有奖金的黑客松",
+      "tag": "黑客松",
+      "weight": 1.0,
+      "strong": ["hackathons?", "hack ?days?", "hack ?nights?", "game ?jam", "buildathon", "codeathon", "datathon", "hack"],
+      "weak": ["prizes?", "cash", "bount(y|ies)", "credits", "judg(es|ing)", "winners?", "awards?", "compete", "competition", "challenge", "tracks?", "submissions?"]
+    }
+  ],
+
+  // 和你目标不太相关的信号：标题里出现扣分多，描述里出现扣分少
+  "negative_signals": [
+    {"label": "偏营销/销售", "patterns": ["marketing", "marketers?", "sales", "GTM", "go[- ]to[- ]market", "demand gen(eration)?", "SEO", "ABM", "brand(ing)?"]},
+    {"label": "偏高管/企业采购", "patterns": ["executives?", "C-suite", "CFOs?", "CISOs?", "CIOs?", "procurement", "in-house legal", "general counsel"]},
+    {"label": "偏政策/倡导", "patterns": ["policy", "policymakers?", "campaign(ing)?", "march", "protest", "canvass(ing)?", "advocacy", "PauseAI", "civil service"]},
+    {"label": "偏派对/纯社交", "patterns": ["christmas party", "festive party", "party", "wine tasting", "book fair", "mixer", "happy hour"]},
+    {"label": "偏招聘/求职", "patterns": ["recruit(ers|ing|ment)?", "hiring", "careers? fair", "job fair", "talent acquisition", "HR", "apprenticeships?"]},
+    {"label": "偏身心健康", "patterns": ["yoga", "wellness", "run club", "meditation", "breathwork"]}
+  ],
+
+  "ai_relevance": {
+    // 额外算作「AI 相关」的词（不区分大小写），例如 ["robotics", "Cursor"]
+    "extra_strong_terms": [],
+    // 这些机构主办/日历的活动直接算 AI 相关度高
+    "ai_orgs": ["ElevenLabs", "Anthropic", "OpenAI", "DeepMind", "Google DeepMind", "Hugging Face", "Mistral", "Cohere", "Synthesia", "Wayve", "PolyAI", "Speechmatics", "Stability AI", "Encord", "LangChain", "LlamaIndex", "Weaviate", "Pinecone", "Pydantic", "Lovable", "Replit", "Cognition", "Perplexity", "Robot Learning Collective"],
+    // 相关度低的活动（只在 AI 分类里、内容几乎不提 AI）是否在页面底部另列
+    "keep_low_relevance": true
+  },
+
+  "http": {
+    "user_agent": "Mozilla/5.0 (compatible; luma-digest/1.0)",
+    "timeout_seconds": 40,
+    // Luma 对连续请求会限流（429），所以详情一场一场慢慢拉
+    "luma_listing_delay_seconds": 1.0,
+    "luma_detail_delay_seconds": 2.0,
+    "tfl_delay_seconds": 1.2,
+    // 被限流时最多总共等多久（秒），超过就先用缓存，下次再补
+    "max_rate_limit_wait_seconds": 300,
+    // 详情缓存多少小时后重新拉一次（报名状态和人数每次都从列表刷新，不受这个影响）
+    "detail_max_age_hours": 72,
+    "max_detail_fetches_per_run": 200
+  },
+
+  "schedule": {
+    // 每日任务在这个时间之后才运行（伦敦时间），每天只成功运行一次
+    "run_after": "17:45",
+    // 跑完后发 macOS 通知
+    "notify": true,
+    // 跑完后自动用浏览器打开页面
+    "open_page_after_run": false
+  },
+
+  "output": {
+    // 给 Kimi 卡片模板用的数据（output/page-data.json）
+    "write_page_data": true,
+    // 本机页面（output/digest.html）
+    "write_html": true
+  },
+
+  "ai": {
+    // 每次联网运行后，自动请 Claude 补写缺的中文、星级和推荐理由（用这台电脑上已登录的 Claude Code）
+    "enabled": true,
+    // claude 命令的完整路径；留空时程序自己找
+    "command": "",
+    // 用哪个 Claude 模型：sonnet 快、用量少；想写得更细可以改成 opus
+    "model": "sonnet",
+    // 每次调用最多交给 Claude 几场要写中文的活动 / 几场只要打星的活动
+    "facts_per_call": 8,
+    "judgement_per_call": 40,
+    // 一次运行最多交给 Claude 几批（剩下的下次运行再补）。某一批没成功会隔 30 秒重试一次，重试不算在这个数里
+    "max_calls_per_run": 6,
+    // 每次调用最多等几秒（上限）。实际按场数算：90 秒，加上每场写中文 45 秒、只打星 4 秒；
+    // 所以只补一两场时，两分钟左右没回答就算这次没成功
+    "timeout_seconds": 480,
+    // TfL 查不到路程时，让 Claude 估一个（页面标「AI 估计」）
+    "estimate_routes": true
+  }
+}
