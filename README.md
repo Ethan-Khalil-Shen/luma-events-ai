@@ -8,7 +8,7 @@
   <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-green">
 </p>
 
-> [TODO: add screenshot] — the generated digest page with the evening's picks.
+> Screenshots coming soon — the generated digest page with the evening's picks.
 
 **Luma London AI** (`luma_digest`) runs on a Mac and, every evening, collects AI events in London from [Luma](https://luma.com) for the next two weeks. It filters and scores them against the preferences in `config.jsonc`, selects the evening's picks, and writes a local web page plus a standard JSON file.
 
