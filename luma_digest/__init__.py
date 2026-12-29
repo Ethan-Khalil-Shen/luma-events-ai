@@ -1,6 +1,6 @@
-"""Luma city events digest (London AI by default).
+"""Luma Events AI: a digest of one city's AI events on Luma (London by default).
 
-Collects public Luma listings, adds event details and TfL journey times,
+Collects public Luma listings, adds event details and, in London, TfL journey times,
 classifies AI relevance and registration state, scores events against the
 user's goals, picks non-overlapping highlights and writes a standard JSON,
 a list of events still needing AI-written text, page data for the card

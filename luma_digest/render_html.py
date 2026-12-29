@@ -10,8 +10,10 @@ from __future__ import annotations
 import json
 from typing import Any, Dict
 
+from .config import recorded_region
 from .view import page_view
 
+# __TITLE__, __REGION__, __TRANSIT__ and __DATA__ are filled in by render().
 PAGE = r"""<!DOCTYPE html>
 <html lang="zh-Hans">
 <head>
@@ -178,7 +180,7 @@ function card(e, opt){
     P.kind === "cash" ? kv("现金奖", vlist(P.items), "cash") : null,
     V.warn && V.warn.length ? kv("注意", vlist(V.warn), "muted") : null,
     V.notes && V.notes.length ? kv("提示", vlist(V.notes), "muted") : null,
-    kv("场地", V.venue || e.v), kv("交通", V.transit || e.tr), kv("餐饮", vlist(V.food || [e.fd])),
+    kv("场地", V.venue || e.v), __TRANSIT__kv("餐饮", vlist(V.food || [e.fd])),
     kv("嘉宾", guests), kv("推荐", vlist(V.why || [e.wy]), "muted")));
   if (opt.alts && opt.alts.length) {
     box.append(h("div", {}, h("div", {class: "ph"}, "同时段备选"), h("ul", {}, opt.alts.map(a => h("li", {},
@@ -225,7 +227,7 @@ function render(){
   if (!F.from) F.from = dates.find(d => d >= M.today) || dates[0] || "";
   if (!F.to) F.to = dates[dates.length - 1] || "";
   app.append(h("h1", {}, M.title));
-  app.append(h("div", {class: "sub"}, "生成于 " + M.generated_at.replace("T", " ").slice(0, 16) + "（伦敦时间）　·　数据来自 luma.com 公开页面"));
+  app.append(h("div", {class: "sub"}, "生成于 " + M.generated_at.replace("T", " ").slice(0, 16) + "（__REGION__时间）　·　数据来自 luma.com 公开页面"));
   const nCash = EVENTS.filter(e => prizeOf(e).kind === "cash").length;
   app.append(h("div", {class: "metrics"}, [[EVENTS.length, "AI 活动"], [PICKS.length, "今晚精选"], [MORE.length, "其他值得考虑"], [M.counts.new, "新增"], [M.low.length, "相关度低（另列）"]].map(([v, t]) => h("div", {class: "metric"}, h("b", {}, v), h("span", {}, t))),
     h("div", {class: "metric cash", title: "点一下，在「全部活动」里只看有现金奖的", style: "cursor:pointer", onclick: () => { F.prize = "cash"; SEC.all = true; render(); const s = document.getElementById("sec-all"); if (s) s.scrollIntoView({block: "start"}); }}, h("b", {}, nCash), h("span", {}, "有现金奖"))));
@@ -306,7 +308,8 @@ def _safe_json(obj: Any) -> str:
 
 def render(digest: Dict[str, Any], page: Dict[str, Any]) -> str:
     date = digest["generated_at"][:10]
-    title = "伦敦 AI 活动 · 未来两周（%s）" % date
+    region, travel = recorded_region(digest)
+    title = "%s AI 活动 · 未来两周（%s）" % (region, date)
     meta = {
         "title": title,
         "today": date,
@@ -319,4 +322,6 @@ def render(digest: Dict[str, Any], page: Dict[str, Any]) -> str:
         "view": page_view(digest["events"]),  # display pieces: short venue/time, tables, one item per line
     }
     html = PAGE.replace("__TITLE__", title.replace("&", "&amp;").replace("<", "&lt;"))
-    return html.replace("__DATA__", _safe_json({"page": page, "meta": meta}))
+    html = html.replace("__REGION__", _safe_json(region)[1:-1])  # inside a string of the script
+    html = html.replace("__TRANSIT__", 'kv("交通", V.transit || e.tr), ' if travel else "")
+    return html.replace("__DATA__", _safe_json({"page": page, "meta": meta}))  # last: event text is not a template

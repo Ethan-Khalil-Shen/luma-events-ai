@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from . import audience, extract, prize, registration, relevance
+from .config import area_name, city_rule, is_london
 from .luma import description_text
 from .enrichment import description_hash
 from .util import WEEKDAYS_ZH, iso, parse_iso
@@ -103,7 +104,9 @@ def with_room(room: str, address: str) -> str:
 
 
 def location(ev: dict, cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """Area check plus the point to route to (exact for public venues, approximate otherwise)."""
+    """Area check plus the point to route to (exact for public venues, approximate otherwise).
+
+    "unplaced": left out only because there are neither coordinates nor city names to go by (city_rule)."""
     src = cfg["sources"]
     geo = ev.get("geo_address_info") or {}
     online = ev.get("location_type") == "online"
@@ -117,17 +120,22 @@ def location(ev: dict, cfg: Dict[str, Any]) -> Dict[str, Any]:
     except (TypeError, ValueError):
         lat_f = lon_f = None
     box = src["area_bbox"]
+    unplaced = False
     if lat_f is not None and lon_f is not None:
         in_area = box["south"] < lat_f < box["north"] and box["west"] < lon_f < box["east"]
     else:
+        rule = city_rule(cfg)
+        unplaced = rule is None and not online
+        names, country = rule or ([], None)
         city = (geo.get("city") or "").strip().lower()
-        in_area = geo.get("country_code") == "GB" and city in ("london", "city of london")
+        in_area = country in (None, geo.get("country_code")) and city in names
     if online:
         in_area = bool(src.get("include_online"))
     private = geo.get("mode") != "shown" or ev.get("geo_address_visibility") == "guests-only"
-    area_bits = [geo.get("sublocality"), src.get("area_name_zh") if (geo.get("city") or "").lower() == "london"
+    area_zh = area_name(cfg)
+    area_bits = [geo.get("sublocality"), area_zh if (geo.get("city") or "").lower() == "london" and is_london(cfg)
                  else geo.get("city")]
-    area = "，".join(b for b in area_bits if b) or src.get("area_name_zh") or "未注明"
+    area = "，".join(b for b in area_bits if b) or area_zh or "未注明"
     if online:
         venue = "线上活动"
     elif private:
@@ -140,7 +148,7 @@ def location(ev: dict, cfg: Dict[str, Any]) -> Dict[str, Any]:
         else:
             venue = full or address
         venue = with_room(room_note(geo.get("description") or ""), venue) if venue else area
-    return {"in_area": in_area, "lat": lat_f, "lon": lon_f, "approx": private, "venue": venue,
+    return {"in_area": in_area, "unplaced": unplaced, "lat": lat_f, "lon": lon_f, "approx": private, "venue": venue,
             "venue_private": private and not online, "area": area, "online": online}
 
 
@@ -160,7 +168,7 @@ def build_event(cfg: Dict[str, Any], entry: dict, sources: List[str], cached: Op
     loc = location(ev, cfg)
 
     rel = relevance.assess(cfg, title, hosts, calendar, desc, in_cat, have_description=bool(detail))
-    reg = registration.classify(detail, entry)
+    reg = registration.classify(detail, entry, pounds=is_london(cfg))
     questions = registration.questions(detail)
     restrictions = audience.detect(title, desc, cfg["audience"])
     competition = extract.is_competition(title, desc)

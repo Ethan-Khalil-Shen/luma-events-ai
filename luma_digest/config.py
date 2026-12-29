@@ -7,11 +7,17 @@ import json
 import os
 import platform
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from .util import short_hash
 
 DEFAULTS: Dict[str, Any] = {
+    "region": {  # how the region is shown and where events without coordinates belong. London's: see load_config
+        "display_name_zh": "伦敦",
+        "city_names": ["london", "city of london"],
+        "country_code": "GB",
+    },
     "sources": {
         "city_slug": "london",
         "topic_slug": "ai",
@@ -196,9 +202,97 @@ def load_config(path: Optional[str]) -> Dict[str, Any]:
         if not isinstance(user, dict):
             raise ConfigError("配置文件顶层必须是 { ... } 对象")
     cfg = deep_merge(DEFAULTS, user)
+    if not is_london(cfg):
+        # This section's defaults are London's and no other region's: there it holds just what the user wrote, which
+        # counts as written ("GB" and null too). region_name and city_rule know how to do without the rest.
+        cfg["region"] = user.get("region", {})
     cfg["_warnings"] = validate(cfg, user)
     cfg["_path"] = path
     return cfg
+
+
+# ---------------------------------------------------------------- region
+
+def city_slug(cfg: Dict[str, Any]) -> str:
+    return str(cfg["sources"].get("city_slug") or "").strip().lower()
+
+
+def is_london(cfg: Dict[str, Any]) -> bool:
+    """Whether the region is London: sources.city_slug alone decides, because it is what gets fetched."""
+    return city_slug(cfg) == DEFAULTS["sources"]["city_slug"]
+
+
+def travel_enabled(cfg: Dict[str, Any]) -> bool:
+    """Journey times come from TfL, which only knows London: in any other region none is looked up,
+    estimated or shown, and no event is left out because of its journey."""
+    return is_london(cfg)
+
+
+def area_name(cfg: Dict[str, Any]) -> Optional[str]:
+    """The area's name in venue lines: sources.area_name_zh (another region's own name if that is still 伦敦)."""
+    name = cfg["sources"].get("area_name_zh")
+    if is_london(cfg) or (name and name != DEFAULTS["sources"]["area_name_zh"]):
+        return name
+    return cfg["region"].get("display_name_zh") or city_slug(cfg)
+
+
+def region_name(cfg: Dict[str, Any]) -> str:
+    """The region's name in titles, notifications and the AI prompt: region.display_name_zh, else
+    sources.area_name_zh (all that older configs have), else the slug."""
+    return cfg["region"].get("display_name_zh") or area_name(cfg)
+
+
+def country_code(cfg: Dict[str, Any]) -> Optional[str]:
+    """region.country_code in capitals, or None: any country."""
+    return (cfg["region"].get("country_code") or "").strip().upper() or None
+
+
+def city_rule(cfg: Dict[str, Any]) -> Optional[Tuple[List[str], Optional[str]]]:
+    """How an event without coordinates is placed: (city names in lower case, country code or None = any).
+    None: another region without region.city_names, so such an event cannot be placed."""
+    names = cfg["region"].get("city_names")
+    if not names and not is_london(cfg):
+        return None
+    return [n.strip().lower() for n in names], country_code(cfg)
+
+
+def region_key(cfg: Dict[str, Any]) -> Dict[str, str]:
+    """What tells one region's listing from another's; kept with the listing in state/listing.json."""
+    return {"city_slug": city_slug(cfg), "timezone": cfg["sources"]["timezone"]}
+
+
+def recorded_region(digest: Dict[str, Any]) -> Tuple[str, bool]:
+    """(region name, whether journeys are shown) of a saved digest.json, whatever the config says now. Without
+    the fields it is London's, like every digest written before there were other regions."""
+    return (digest.get("region_display_name") or DEFAULTS["region"]["display_name_zh"],
+            digest.get("travel_enabled") is not False)
+
+
+def region_warnings(cfg: Dict[str, Any]) -> List[str]:
+    """Settings that point at two regions at once: only half of a change of region was made."""
+    if is_london(cfg):
+        name, zone = region_name(cfg), cfg["sources"]["timezone"]
+        other = [] if "伦敦" in name or "london" in name.lower() else ["region.display_name_zh 是「%s」" % name]
+        if zone != DEFAULTS["sources"]["timezone"]:
+            other.append("sources.timezone 是 %s" % zone)
+        if not other:
+            return []
+        return ["%s，但 sources.city_slug 还是 london，抓的仍是伦敦的活动；要换地区，请把 sources.city_slug 和其他城市参数"
+                "一起改（见使用说明「切换地区」）" % "，".join(other)]
+
+    def still_london(key: str) -> bool:
+        mine, london = cfg["sources"].get(key), DEFAULTS["sources"][key]
+        if isinstance(mine, dict) and isinstance(london, dict):  # one missing number is filled in with London's
+            return any(mine.get(k) == v for k, v in london.items())
+        return mine == london
+
+    left = ["sources." + k for k in ("center", "timezone", "area_bbox", "area_name_zh")
+            if still_london(k) and not (k == "timezone" and country_code(cfg) == "GB")]  # all of the UK has one time
+    left += ["region." + k for k in ("display_name_zh", "city_names") if cfg["region"].get(k) == DEFAULTS["region"][k]]
+    if not left:
+        return []
+    return ["地区已经不是伦敦（sources.city_slug 是 %s），但 %s 还是伦敦的值，请一起改（见使用说明「切换地区」）"
+            % (city_slug(cfg), "、".join(left))]
 
 
 def _num(cfg: Dict[str, Any], section: str, key: str, lo: float, hi: float, errors: List[str]) -> None:
@@ -213,6 +307,24 @@ def validate(cfg: Dict[str, Any], user: Dict[str, Any]) -> List[str]:
     for k in user:
         if k not in KNOWN_TOP_KEYS:
             warnings.append("配置里有不认识的项「%s」，已忽略（是不是拼错了？）" % k)
+    region = cfg.get("region")
+    if not isinstance(region, dict):
+        errors.append("region 应该是 { ... }")
+    else:
+        name, names, country = (region.get(k) for k in ("display_name_zh", "city_names", "country_code"))
+        if "display_name_zh" in region and (not isinstance(name, str) or not name.strip()):
+            errors.append("region.display_name_zh 应该是文字，例如 \"旧金山\"")
+        if "city_names" in region and (not isinstance(names, list) or not all(isinstance(n, str) for n in names)):
+            errors.append("region.city_names 应该是城市英文名的列表，例如 [\"san francisco\"]")
+        if country is not None and not isinstance(country, str):
+            errors.append("region.country_code 应该是两个字母的国家代码，例如 \"US\"，或 null")
+    if not isinstance(cfg["sources"].get("city_slug"), str) or not cfg["sources"]["city_slug"].strip():
+        errors.append("sources.city_slug 应该是 Luma 的城市 slug，例如 \"london\"、\"sf\"")
+    try:
+        ZoneInfo(cfg["sources"].get("timezone"))
+    except (KeyError, ValueError, TypeError, OSError):  # ZoneInfoNotFoundError is a KeyError
+        errors.append("sources.timezone 应该是时区名，例如 \"America/Los_Angeles\"，现在是 %r"
+                      % (cfg["sources"].get("timezone"),))
     _num(cfg, "sources", "days_ahead", 1, 60, errors)
     _num(cfg, "travel", "max_minutes", 5, 240, errors)
     _num(cfg, "picks", "count", 1, 20, errors)
@@ -262,18 +374,23 @@ def validate(cfg: Dict[str, Any], user: Dict[str, Any]) -> List[str]:
         _num(cfg, "ai", "timeout_seconds", 30, 1800, errors)
     if errors:
         raise ConfigError("配置有误：\n- " + "\n- ".join(errors))
-    return warnings
+    return warnings + region_warnings(cfg)
 
 
 def prefs_hash(cfg: Dict[str, Any]) -> str:
-    """Changes when anything that should change the judgement (stars/reasons) changes."""
-    return short_hash({
+    """Changes when anything that should change the judgement (stars/reasons) changes. In another region than
+    London that is the region instead of the travel limit; London's hash stays what it always was."""
+    judged_by = {
         "goals": cfg["goals"],
         "negative": cfg["negative_signals"],
-        "travel": cfg["travel"]["max_minutes"],
         "audience": cfg["audience"],
         "times": cfg["picks"]["available_times"],
-    })
+    }
+    if travel_enabled(cfg):
+        judged_by["travel"] = cfg["travel"]["max_minutes"]
+    else:
+        judged_by["region"] = [city_slug(cfg), region_name(cfg)]
+    return short_hash(judged_by)
 
 
 def preferences_text(cfg: Dict[str, Any]) -> str:
@@ -289,8 +406,9 @@ def preferences_text(cfg: Dict[str, Any]) -> str:
         who = "你不是学生；"
     else:
         who = ""
-    return "你的偏好：%s。%s从 %s 出发，公共交通不超过 %d 分钟；%s；每晚精选 %d 场，时间互不重叠。" % (
-        goals, who, cfg["travel"]["origin_short"], cfg["travel"]["max_minutes"], when, cfg["picks"]["count"])
+    journey = "从 %s 出发，公共交通不超过 %d 分钟；" % (
+        cfg["travel"]["origin_short"], cfg["travel"]["max_minutes"]) if travel_enabled(cfg) else ""
+    return "你的偏好：%s。%s%s%s；每晚精选 %d 场，时间互不重叠。" % (goals, who, journey, when, cfg["picks"]["count"])
 
 
 def default_home() -> str:

@@ -54,6 +54,8 @@ def venue_text(pub: Dict[str, Any]) -> str:
 
 
 def transit_text(pub: Dict[str, Any]) -> str:
+    if pub.get("transit") == "":  # a region without journeys (config.travel_enabled)
+        return ""
     minutes = pub.get("tfl_minutes")
     if isinstance(minutes, int):
         return "约 %d 分钟%s" % (minutes, "（AI 估计）" if pub.get("transit_estimated") else "")

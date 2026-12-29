@@ -11,7 +11,8 @@ from zoneinfo import ZoneInfo
 from . import SCHEMA, __version__, ai_fill, luma, output, picks as picks_mod, transit
 from . import feedback as feedback_mod
 from .build import build_event, location, time_window, window_ok
-from .config import Paths, preferences_text, prefs_hash
+from .config import (DEFAULTS, Paths, city_slug, preferences_text, prefs_hash, region_key, region_name,
+                     travel_enabled)
 from .enrichment import EnrichmentStore
 from .http import Http, HttpError, NotFound, RateLimited
 from .scoring import Scorer, feedback_adjustment
@@ -102,7 +103,7 @@ def combine_listings(results: List[Any]) -> Dict[str, Dict[str, Any]]:
 def collect(cfg: Dict[str, Any], http: Http, now: dt.datetime, log: Callable[[str], None],
             warnings: List[str]) -> Dict[str, Any]:
     src = cfg["sources"]
-    plan = [("city", src["city_slug"], None, None),
+    plan = [("city", city_slug(cfg), None, None),
             ("topic", src["topic_slug"], src["center"]["lat"], src["center"]["lon"])]
     results = []
     for tag, slug, lat, lon in plan:
@@ -117,8 +118,8 @@ def collect(cfg: Dict[str, Any], http: Http, now: dt.datetime, log: Callable[[st
             warnings.append(msg)
             log("  " + msg)
         results.append((tag, lst))
-    return {"fetched_at": iso(now), "window": time_window(cfg, now), "entries": combine_listings(results),
-            "new_ids": None}
+    return {"fetched_at": iso(now), "window": time_window(cfg, now), "region": region_key(cfg),
+            "entries": combine_listings(results), "new_ids": None}
 
 
 def listing_window(snapshot: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -129,6 +130,16 @@ def listing_window(snapshot: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, A
         days = (dt.date.fromisoformat(win["to"]) - dt.date.fromisoformat(win["from"])).days
         return dict(win, days=win.get("days", days), timezone=win.get("timezone") or cfg["sources"]["timezone"])
     return time_window(cfg, parse_iso(snapshot["fetched_at"]))
+
+
+def region_mismatch(snapshot: Dict[str, Any], cfg: Dict[str, Any]) -> Optional[str]:
+    """The warning for an offline rerun after the region was changed: the saved listing is still the other
+    region's. A listing saved before regions were recorded counts as London's."""
+    was, now = snapshot.get("region") or region_key(DEFAULTS), region_key(cfg)
+    if was == now:
+        return None
+    return ("上次联网抓取的是 %s（%s）地区，现在配置是 %s（%s）地区：这次离线生成的结果混着两边的数据，请先联网运行一次 luma run"
+            % (was.get("city_slug"), was.get("timezone"), now["city_slug"], now["timezone"]))
 
 
 def listing_time(snapshot: Dict[str, Any], now: dt.datetime) -> dt.datetime:
@@ -165,6 +176,7 @@ def _run(paths: Paths, cfg: Dict[str, Any], http: Optional[Http], now: dt.dateti
          ai: Optional[AIRunner]) -> Dict[str, Any]:
     warnings: List[str] = list(cfg.get("_warnings") or [])
     prefs = prefs_hash(cfg)
+    travel = travel_enabled(cfg)  # journeys: London only
 
     # 1. listings
     if offline:
@@ -175,6 +187,10 @@ def _run(paths: Paths, cfg: Dict[str, Any], http: Optional[Http], now: dt.dateti
         as_of = listing_time(snapshot, now)
         log("离线重新生成（列表抓取于 %s，沿用当时的时间窗 %s 至 %s；「已结束」也按抓取时刻判断）"
             % (snapshot["fetched_at"], win["from"], win["to"]))
+        mismatch = region_mismatch(snapshot, cfg)
+        if mismatch:
+            warnings.append(mismatch)
+            log("  " + mismatch)
     else:
         log("1/5 抓取 Luma 列表……")
         snapshot = collect(cfg, http, now, log, warnings)
@@ -187,16 +203,25 @@ def _run(paths: Paths, cfg: Dict[str, Any], http: Optional[Http], now: dt.dateti
     # (picks: 来不及赶到) uses the real time.
     cands: List[str] = []
     outside = {"time": 0, "area": 0}
+    unplaced = 0
     for aid, rec in entries.items():
         ok, _ = window_ok(rec["entry"], cfg, as_of, win)
         if not ok:
             outside["time"] += 1
             continue
-        if not location(rec["entry"].get("event") or {}, cfg)["in_area"]:
+        loc = location(rec["entry"].get("event") or {}, cfg)
+        if not loc["in_area"]:
             outside["area"] += 1
+            unplaced += loc["unplaced"]
             continue
         cands.append(aid)
     log("  去重后 %d 场，时间窗（%s 至 %s）和范围内 %d 场" % (len(entries), win["from"], win["to"], len(cands)))
+    if unplaced:
+        msg = ("有 %d 场活动没有坐标，又没配置 region.city_names，没法判断是不是在%s，所以没有列出；"
+               "在 region.city_names 里写上城市的英文名（连同 region.country_code，免得混进别国的同名城市），就会按城市名判断"
+               % (unplaced, region_name(cfg)))
+        warnings.append(msg)
+        log("  " + msg)
 
     # 3. details (incremental, throttled)
     cache = DetailCache(paths.details)
@@ -255,16 +280,21 @@ def _run(paths: Paths, cfg: Dict[str, Any], http: Optional[Http], now: dt.dateti
 
     # 5. transit (TfL; where TfL gives no answer, the AI's estimate from an earlier run, if any)
     store = EnrichmentStore(paths.enrichment)
-    tcache: Dict[str, Any] = read_json(paths.transit, {}) or {}
+    tcache: Dict[str, Any] = (read_json(paths.transit, {}) or {}) if travel else {}
     tr_cfg = cfg["travel"]
     queried = 0
     tfl_failed: List[Dict[str, Any]] = []  # plan() results that failed this run (never cached: asked again next run)
     refused_in_a_row = skipped = 0  # TfL refusing (403/429) event after event: stop asking for this run
-    if not offline and not no_transit:
+    if not travel:
+        log("4/5 不算路程（只有伦敦用 TfL 查）")
+    elif not offline and not no_transit:
         log("4/5 查询 TfL 路程……")
     for ev in events:
         ev["tfl_minutes"], ev["tfl_lines"], err = None, [], None
         ev["transit_estimated"] = False
+        if not travel:  # empty, not 「未知」; and no _route_need, so the AI is not asked for an estimate either
+            ev["transit"] = ""
+            continue
         start = parse_iso(ev["start_iso"])
         if ev["location_type"] == "online":
             ev["transit"] = "线上活动，无需出行"
@@ -373,12 +403,15 @@ def _run(paths: Paths, cfg: Dict[str, Any], http: Optional[Http], now: dt.dateti
         e["new"] = e["api_id"] in new_ids
 
     # 8. picks
+    def here(value: str) -> str:  # an event marked while another region was set is shown in this region's time
+        return iso(parse_iso(value).astimezone(tz))
+
     committed = []
     for slug, info in fb["want"].items():
         src = all_by_slug.get(slug) or info
         if src.get("start_iso") and parse_iso(src.get("end_iso") or src["start_iso"]) >= now:
             committed.append({"slug": slug, "title": src.get("title_zh") or src.get("title") or src.get("title_en"),
-                              "start_iso": src["start_iso"], "end_iso": src.get("end_iso") or src["start_iso"],
+                              "start_iso": here(src["start_iso"]), "end_iso": here(src.get("end_iso") or src["start_iso"]),
                               "title_en": src.get("title_en") or ""})
     choice = picks_mod.choose(events, cfg, committed)
     log("5/5 精选 %d 场，其他值得考虑 %d 场" % (len(choice["picks"]), len(choice["also_worth"])))
@@ -387,7 +420,7 @@ def _run(paths: Paths, cfg: Dict[str, Any], http: Optional[Http], now: dt.dateti
     events.sort(key=lambda e: (e["start_iso"], e["title_en"]))
     for i, e in enumerate(events):
         e["i"] = i
-    pubs = [output.public_event(e, store.get(e["api_id"]), e["_fresh_judgement"]) for e in events]
+    pubs = [output.public_event(e, store.get(e["api_id"]), e["_fresh_judgement"], travel) for e in events]
     by_slug = {p["slug"]: p for p in pubs}
     needs = [output.needs_item(e, by_slug[e["slug"]]) for e in events if e["needs"]]
     generated = iso(now)
@@ -440,8 +473,14 @@ def _run(paths: Paths, cfg: Dict[str, Any], http: Optional[Http], now: dt.dateti
         "low_relevance": [output.low_event(e) for e in sorted(low, key=lambda e: e["start_iso"])],
         "warnings": warnings,
     }
+    # What luma page-tsx needs to know about the region (config.recorded_region). A missing field means 伦敦 and
+    # journeys shown, so with the default London settings digest.json is exactly what it was before.
+    if not travel:
+        digest["travel_enabled"] = False
+    if region_name(cfg) != DEFAULTS["region"]["display_name_zh"]:
+        digest["region_display_name"] = region_name(cfg)
     write_json(paths.digest, digest, indent=1)
-    write_json(paths.needs, output.needs_document(needs, preferences_text(cfg), generated), indent=1)
+    write_json(paths.needs, output.needs_document(needs, preferences_text(cfg), generated, travel), indent=1)
     pdata = output.page_data(pubs, choice, by_slug)
     if cfg["output"].get("write_page_data", True):
         write_json(paths.page_data, pdata)

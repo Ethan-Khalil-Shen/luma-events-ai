@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Dict, List, Optional, Tuple
 
+from .config import travel_enabled
 from .util import WEEKDAY_KEYS, parse_iso
 
 # code -> (label, hard). Hard reasons keep an event out of picks AND 'also worth a look'.
@@ -44,8 +45,9 @@ def exclusions(ev: Dict[str, Any], cfg: Dict[str, Any], now: dt.datetime, feedba
             add("executive_only", f["label"], HARD)
         elif kind == "invite" and ex.get("invite_only"):
             add("invite_only", f["label"], SOFT)
+    travel = travel_enabled(cfg)  # another region than London has no journeys to hold against an event
     limit = cfg["travel"]["max_minutes"]
-    mins = ev.get("tfl_minutes")
+    mins = ev.get("tfl_minutes") if travel else None
     if isinstance(mins, int) and mins > limit and ex.get("over_travel_limit"):
         add("over_travel_limit", "路程约 %d 分钟%s，超过 %d 分钟上限" % (
             mins, "（AI 估计）" if ev.get("transit_estimated") else "", limit), HARD)
@@ -58,7 +60,7 @@ def exclusions(ev: Dict[str, Any], cfg: Dict[str, Any], now: dt.datetime, feedba
         need = (mins if isinstance(mins, int) else 30) + cfg["travel"]["too_late_buffer_minutes"]
         if start <= now:
             add("too_late", "活动已经开始", HARD)
-        elif start - now < dt.timedelta(minutes=need):
+        elif travel and start - now < dt.timedelta(minutes=need):
             add("too_late", "距开始不到 %d 分钟，来不及赶到" % need, HARD)
     if ex.get("disliked") and ev["slug"] in (feedback.get("no") or {}):
         add("disliked", "你标过「不感兴趣」", HARD)

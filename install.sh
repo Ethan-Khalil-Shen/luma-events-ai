@@ -1,5 +1,5 @@
 #!/bin/bash
-# 把「伦敦 AI 活动」每日整理装到这台 Mac 上。用法：bash install.sh
+# 把 Luma Events AI 活动的每日整理装到这台 Mac 上（默认伦敦）。用法：bash install.sh
 #
 # 做的事：
 #   1. 先跑一遍自带测试，不通过就停下；
@@ -98,7 +98,7 @@ LUMA_CMD="${HOME_DIR}/luma"
 if [ -e "${LUMA_CMD}" ]; then move_aside "${LUMA_CMD}" "luma"; fi
 cat > "${LUMA_CMD}" <<EOF
 #!/bin/bash
-# 伦敦 AI 活动的命令行入口（install.sh 生成）。例：luma run / luma status / luma open
+# Luma Events AI 活动的命令行入口（install.sh 生成）。例：luma run / luma status / luma open
 export PYTHONPATH="${HOME_DIR}/app"
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONIOENCODING=utf-8

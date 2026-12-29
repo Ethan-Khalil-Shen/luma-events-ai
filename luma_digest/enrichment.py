@@ -37,6 +37,8 @@ PRODUCT_NAMES_ZH = ("产品名中英文都保留：在中文句子里以中文�
                     "如「一个月的 VASA 灵感 MCP 专业版（Inspiration MCP Pro）」；单独列出、前后没有中文时，先写英文再写中文。"
                     "公司、品牌名本身没有中文名的（如 Modal、fal、PolyAI）照写英文。")
 
+_REASON_GUIDE = ("推荐理由（中文 1–2 句，结合%s；不写剩余名额、报名人数这类会变的数字；"
+                 "这是你的判断，不代表主办方）")
 FIELD_GUIDE = {
     "title_zh": "中文标题（意译；公司、品牌名保留英文，产品名中英文都保留，写法见「产品名」规则）",
     "guests": "嘉宾：每人写成「姓名（职位/公司）」，多人用「、」分隔，主办方写「姓名（主办）」，"
@@ -59,9 +61,9 @@ FIELD_GUIDE = {
                           "写法见「产品名」规则；同一项里几条并列内容"
                           "（几条赛道、几个名次的奖品）用「；」分隔；没写就填「未注明」。不是比赛类的活动写 null",
     "recommendation_stars": "按当前偏好打分，整数 1–5",
-    "recommendation_reason": "推荐理由（中文 1–2 句，结合偏好、报名状态和路程；不写剩余名额、报名人数这类会变的数字；"
-                             "这是你的判断，不代表主办方）",
+    "recommendation_reason": _REASON_GUIDE % "偏好、报名状态和路程",
 }
+FIELD_GUIDE_NO_TRAVEL = dict(FIELD_GUIDE, recommendation_reason=_REASON_GUIDE % "偏好和报名状态")  # no journeys there
 
 INSTRUCTIONS_ZH = (
     "下面每一项是还缺 AI 内容的活动。请按 field_guide 填好每项的 fill（只填 need 里列出的组："

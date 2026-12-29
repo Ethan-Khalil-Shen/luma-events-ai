@@ -103,8 +103,9 @@ def dataset():
 
 
 class FakeWeb:
-    def __init__(self, events):
+    def __init__(self, events, city_slug="london"):
         self.events = events
+        self.city_slug = city_slug  # the configured city: its slug gives the city list, any other one a topic's
         self.calls = {"listing": 0, "detail": 0, "tfl": 0}
 
     def __call__(self, req, timeout):
@@ -112,7 +113,7 @@ class FakeWeb:
         q = dict(urllib.parse.parse_qsl(u.query))
         if u.path.endswith("get-paginated-events"):
             self.calls["listing"] += 1
-            tag = "city" if q["slug"] == "london" else "topic"
+            tag = "city" if q["slug"] == self.city_slug else "topic"
             entries = [copy.deepcopy(e["entry"]) for e in self.events if tag in e["lists"]]
             if tag == "city":  # two pages, to exercise the cursor
                 if q.get("pagination_cursor") == "p2":

@@ -49,7 +49,8 @@ def _is_free(t: dict) -> bool:
     return t.get("type") == "free" or not (t.get("cents") or t.get("min_cents")) or _flexible_min0(t)
 
 
-def classify(detail: Optional[dict], entry: Optional[dict]) -> Dict[str, Any]:
+def classify(detail: Optional[dict], entry: Optional[dict], pounds: bool = True) -> Dict[str, Any]:
+    """pounds: write the £0 minimum of a pay-what-you-want ticket as £0 (London); False: in its own currency."""
     detail = detail or {}
     entry = entry or {}
     ti: Dict[str, Any] = dict(detail.get("ticket_info") or {})
@@ -91,7 +92,8 @@ def classify(detail: Optional[dict], entry: Optional[dict]) -> Dict[str, Any]:
     elif ti.get("is_free") is True or free_open or (not enabled and flexible_min0):
         state = APPROVAL if approval else OPEN
         if flexible_min0:
-            notes.append("可自选付款金额，最低 £0")
+            own = next((t.get("currency") for t in [*free_open, ti.get("price"), ti] if _flexible_min0(t)), None)
+            notes.append("可自选付款金额，最低 " + _zero("gbp" if pounds else own))
         if paid:
             if free_open and all(re.search(r"student", t.get("name") or "", re.I) for t in free_open):
                 notes.append("免费票限学生，其他票收费")

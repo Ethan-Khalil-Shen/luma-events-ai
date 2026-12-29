@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import datetime as dt
+import html
 import json
 import re
 from typing import Any, Dict, List, Optional
 
 from . import SCHEMA, __version__, prize
-from .enrichment import FIELD_GUIDE, INSTRUCTIONS_ZH, FACT_FIELDS, JUDGEMENT_FIELDS, questions_zh
+from .config import DEFAULTS
+from .enrichment import (FIELD_GUIDE, FIELD_GUIDE_NO_TRAVEL, INSTRUCTIONS_ZH, FACT_FIELDS, JUDGEMENT_FIELDS,
+                         questions_zh)
 from .picks import alt_note, drawback_text, pick_ok
 from .registration import capacity_text
 
 N = "未注明"
 RULE_NOTE = "规则初评：按 config.jsonc 里的偏好关键词和报名/路程条件自动打分，仅供参考，不代表主办方"
+RULE_NOTE_NO_TRAVEL = "规则初评：按 config.jsonc 里的偏好关键词和报名条件自动打分，仅供参考，不代表主办方"
 AI_NOTE = "AI（%s）按当前偏好所作的判断，不代表主办方，也不保证能通过审核"
 
 
@@ -23,7 +27,9 @@ def cash_label(pub: Dict[str, Any]) -> Optional[str]:
     return p.get("label") if p.get("kind") == "cash" else None
 
 
-def public_event(ev: Dict[str, Any], enrich: Dict[str, Any], fresh_judgement: bool) -> Dict[str, Any]:
+def public_event(ev: Dict[str, Any], enrich: Dict[str, Any], fresh_judgement: bool, travel: bool = True
+                 ) -> Dict[str, Any]:
+    """travel: whether this region has journeys (config.travel_enabled); without, their fields are empty."""
     facts = enrich.get("facts") or {}
     judgement = (enrich.get("judgement") or {}) if fresh_judgement else {}
     jsource = (enrich.get("judgement_meta") or {}).get("source") or "AI"
@@ -112,7 +118,8 @@ def public_event(ev: Dict[str, Any], enrich: Dict[str, Any], fresh_judgement: bo
         "recommendation_stars": int(stars),
         "recommendation_reason": reason,
         "recommendation_source": "ai" if judgement.get("recommendation_stars") else "rule",
-        "recommendation_note": (AI_NOTE % jsource) if judgement.get("recommendation_stars") else RULE_NOTE,
+        "recommendation_note": (AI_NOTE % jsource) if judgement.get("recommendation_stars") else (
+            RULE_NOTE if travel else RULE_NOTE_NO_TRAVEL),
         "new": ev["new"],
         "liked": ev.get("liked", False),
         "needs_enrichment": ev["needs"],
@@ -164,13 +171,13 @@ def needs_item(ev: Dict[str, Any], pub: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def needs_document(items: List[Dict], preferences: str, generated_at: str) -> Dict[str, Any]:
+def needs_document(items: List[Dict], preferences: str, generated_at: str, travel: bool = True) -> Dict[str, Any]:
     return {
         "schema": SCHEMA + "/needs-enrichment",
         "generated_at": generated_at,
         "instructions_zh": INSTRUCTIONS_ZH,
         "preferences": preferences,
-        "field_guide": FIELD_GUIDE,
+        "field_guide": FIELD_GUIDE if travel else FIELD_GUIDE_NO_TRAVEL,
         "count": len(items),
         "items": items,
     }
@@ -246,9 +253,16 @@ class TemplateError(Exception):
     pass
 
 
+_TSX_TRANSIT = re.compile(r"[ \t]*<div>\s*<span style=\{k\}>交通</span>\s*\{ev\.tr\}\s*</div>\n?")
+
+
 def fill_tsx(template: str, data: Dict[str, Any], today: str, title_label: str, total: int,
-             preferences: str = "") -> str:
-    """Fill templates/page-picks-tpl.tsx. Every replacement must match, or nothing is written."""
+             preferences: str = "", region: str = DEFAULTS["region"]["display_name_zh"],
+             timezone: str = DEFAULTS["sources"]["timezone"], travel: bool = True) -> str:
+    """Fill templates/page-picks-tpl.tsx. Every replacement must match, or nothing is written.
+
+    region, timezone and travel are those of the digest (config.recorded_region); the template is written for
+    London, and without travel its 「交通」 item and the exclusion for long journeys are taken out."""
 
     def js(obj: Any) -> str:
         return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
@@ -258,6 +272,13 @@ def fill_tsx(template: str, data: Dict[str, Any], today: str, title_label: str, 
             raise TemplateError("模板里找不到：%s" % old[:60])
         return text.replace(old, new, 1)
 
+    if timezone != DEFAULTS["sources"]["timezone"]:
+        template = rep(template, "时间均为 " + DEFAULTS["sources"]["timezone"], "时间均为 " + timezone)
+    if not travel:
+        template, n = _TSX_TRANSIT.subn("", template)
+        if n != 1:
+            raise TemplateError("模板里找不到「交通」一项")
+        template = rep(template, "收费、需解锁码或路程过远", "收费或需解锁码")
     if preferences:
         # Show the preferences this digest was built with (a JSON string is a safe JSX expression).
         template = re.sub(r"你的偏好：[^\n]*?(?=下面的精选和匹配度)", lambda _m: "{%s}" % js(preferences),
@@ -268,8 +289,8 @@ def fill_tsx(template: str, data: Dict[str, Any], today: str, title_label: str, 
     out, n = re.subn(r'const TODAY = "\d{4}-\d{2}-\d{2}";', 'const TODAY = "%s";' % today, out, count=1)
     if n != 1:
         raise TemplateError("模板里找不到 TODAY 常量")
-    out, n = re.subn(r'title="伦敦 AI 活动 · 未来两周（[^）"]*）"', 'title="伦敦 AI 活动 · 未来两周（%s）"' % title_label,
-                     out, count=1)
+    title = 'title="%s AI 活动 · 未来两周（%s）"' % (html.escape(region), title_label)
+    out, n = re.subn(r'title="伦敦 AI 活动 · 未来两周（[^）"]*）"', lambda _m: title, out, count=1)
     if n != 1:
         raise TemplateError("模板里找不到页面标题")
     out, n = re.subn(r"从 \d+ 场里选出", "从 %d 场里选出" % total, out, count=1)

@@ -14,7 +14,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from . import __version__, ai_fill, feedback as feedback_mod, output, pipeline
-from .config import ConfigError, Paths, default_home, load_config, prefs_hash
+from .config import (ConfigError, Paths, default_home, is_london, load_config, prefs_hash, recorded_region,
+                     region_name)
 from .enrichment import EnrichmentStore, description_hash, import_legacy_daily
 from .http import Http
 from .luma import description_text
@@ -126,20 +127,38 @@ def _local_hm(value: Any, tz: dt.tzinfo) -> str:
     return at.astimezone(tz).strftime("%H:%M") if at else ""
 
 
+def last_run_today(history: str, now: dt.datetime, tz: dt.tzinfo) -> Dict[str, Any]:
+    """For another region than London: the record of the last successful run on `now`'s date, or {}. pipeline.run
+    names a record by the date in the region (tz), and that date can change in the middle of this computer's
+    evening: look at two of them."""
+    found: Dict[str, Any] = {}
+    day = now.astimezone(tz).date()
+    for d in (day - dt.timedelta(days=1), day):
+        rec = read_json(os.path.join(history, "%s.json" % d.isoformat()), {}) or {}
+        at = parse_iso(rec.get("run_at"))
+        if rec.get("status") == "ok" and (at.astimezone(now.tzinfo).date() == now.date() if at else d == day):
+            found = rec
+    return found
+
+
 def cmd_nightly(args: argparse.Namespace, paths: Paths, cfg: Dict[str, Any]) -> int:
     tz = ZoneInfo(cfg["sources"]["timezone"])
-    now = dt.datetime.now(tz)
+    london = is_london(cfg)
+    # run_after is London's time for London, as it always was. Another region can be hours away from this computer:
+    # there it is the computer's own time, like launchd's slots (install.sh). That `now` has no tzinfo on purpose:
+    # astimezone(None) gives an earlier run the offset this computer had then, also if the clocks changed since.
+    now = dt.datetime.now(tz) if london else dt.datetime.now()
     hh, mm = (int(x) for x in cfg["schedule"]["run_after"].split(":"))
     if (now.hour, now.minute) < (hh, mm) and not args.force:
         log("还没到 %s，这次不运行。" % cfg["schedule"]["run_after"])
         return 0
-    hist_path = os.path.join(paths.history, "%s.json" % now.strftime("%Y-%m-%d"))
-    hist = read_json(hist_path, {}) or {}
+    hist_path = os.path.join(paths.history, "%s.json" % now.astimezone(tz).strftime("%Y-%m-%d"))
+    hist = (read_json(hist_path, {}) or {}) if london else last_run_today(paths.history, now, tz)
     if ran_this_evening(hist, now, (hh, mm)) and not args.force:
-        log("今天 %s 已经成功运行过，这次跳过。" % _local_hm(hist.get("run_at"), tz))
+        log("今天 %s 已经成功运行过，这次跳过。" % _local_hm(hist.get("run_at"), now.tzinfo))
         return 0
     if hist.get("status") == "ok" and not args.force:
-        log("今天 %s 手动运行过，那是 %s 之前，傍晚这次照常运行。" % (_local_hm(hist.get("run_at"), tz),
+        log("今天 %s 手动运行过，那是 %s 之前，傍晚这次照常运行。" % (_local_hm(hist.get("run_at"), now.tzinfo),
                                                           cfg["schedule"]["run_after"]))
     log("开始每日运行（luma_digest %s，配置 %s）" % (__version__, paths.config or "默认"))
     try:
@@ -157,7 +176,7 @@ def cmd_nightly(args: argparse.Namespace, paths: Paths, cfg: Dict[str, Any]) -> 
                      "error_notified": True})
         write_json(hist_path, hist, indent=1)
         if first_failure:
-            _notify(cfg, "伦敦 AI 活动", "今晚抓取失败，会在下一个时段自动重试（详情见日志）")
+            _notify(cfg, region_name(cfg) + " AI 活动", "今晚抓取失败，会在下一个时段自动重试（详情见日志）")
         return 1
     for line in summary_lines(res):
         log(line)
@@ -165,7 +184,7 @@ def cmd_nightly(args: argparse.Namespace, paths: Paths, cfg: Dict[str, Any]) -> 
     note = "今晚精选 %d 场 · 新增 %d 场 · 共 %d 场 AI 活动" % (c["picks"], c["new"], c["events"])
     if c.get("ai_failed_calls"):
         note += " · AI 补写没全部成功（见页面提示）"
-    _notify(cfg, "伦敦 AI 活动", note)
+    _notify(cfg, region_name(cfg) + " AI 活动", note)
     if cfg["schedule"].get("open_page_after_run") and platform.system() == "Darwin":
         subprocess.run(["open", paths.html], check=False)
     return 0
@@ -309,9 +328,11 @@ def cmd_page_tsx(args: argparse.Namespace, paths: Paths, cfg: Dict[str, Any]) ->
         return 1
     with open(template, encoding="utf-8") as fh:
         text = fh.read()
+    region, travel = recorded_region(digest)  # the region this digest was made for, whatever the config says now
     try:
         tsx = output.fill_tsx(text, pdata, digest["generated_at"][:10], digest["generated_at"][:10],
-                              len(digest["events"]), digest.get("preferences_text") or "")
+                              len(digest["events"]), digest.get("preferences_text") or "", region,
+                              digest.get("timezone") or "Europe/London", travel)
     except output.TemplateError as e:
         print("模板和程序对不上：%s" % e)
         return 1
@@ -389,7 +410,7 @@ def cmd_open(args: argparse.Namespace, paths: Paths, cfg: Dict[str, Any]) -> int
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python3 -m luma_digest",
-                                description="Luma 伦敦 AI 活动整理（只读：不登录、不报名、不付款）")
+                                description="Luma Events AI 活动整理（只读：不登录、不报名、不付款）")
     p.add_argument("--home", help="运行目录（状态、缓存、输出），默认 %s" % default_home())
     p.add_argument("--config", help="配置文件，默认 <运行目录>/config.jsonc")
     p.add_argument("--version", action="version", version=__version__)
@@ -397,7 +418,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("run", help="联网抓取并生成结果")
     r.add_argument("--offline", action="store_true", help="不联网，用缓存重新生成")
-    r.add_argument("--no-transit", action="store_true", help="不查 TfL（已缓存的路程照用）")
+    r.add_argument("--no-transit", action="store_true", help="不查 TfL（已缓存的路程照用；伦敦以外本来就不算路程）")
     r.add_argument("--max-details", type=int, help="这次最多更新多少场详情")
     r.add_argument("--no-ai", action="store_true", help="这次不调用 Claude 补写")
     r.set_defaults(func=cmd_run)

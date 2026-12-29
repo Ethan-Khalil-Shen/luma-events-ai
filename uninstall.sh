@@ -1,5 +1,5 @@
 #!/bin/bash
-# 停用「伦敦 AI 活动」每日定时任务。用法：bash uninstall.sh
+# 停用 Luma Events AI 活动的每日定时任务。用法：bash uninstall.sh
 #
 # 不删除任何东西：
 #   - 定时任务文件 ~/Library/LaunchAgents/local.luma-london-ai.plist 移到 <运行目录>/backup/，

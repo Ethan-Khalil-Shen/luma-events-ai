@@ -48,9 +48,9 @@ import subprocess
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .config import preferences_text
-from .enrichment import (ENGLISH_LEFT, FACT_FIELDS, FIELD_GUIDE, JUDGEMENT_FIELDS, PRODUCT_NAMES_ZH, REQUIRED_FACTS,
-                         EnrichmentStore, validate_fill)
+from .config import preferences_text, region_name, travel_enabled
+from .enrichment import (ENGLISH_LEFT, FACT_FIELDS, FIELD_GUIDE, FIELD_GUIDE_NO_TRAVEL, JUDGEMENT_FIELDS,
+                         PRODUCT_NAMES_ZH, REQUIRED_FACTS, EnrichmentStore, validate_fill)
 from .extract import FORMS
 from .registration import capacity_text
 
@@ -95,11 +95,11 @@ ROUTE_SCHEMA: Dict[str, Any] = {"type": "object", "additionalProperties": False,
                                 "properties": {"minutes": {"type": "integer"}, "lines": _TEXT}}
 
 
-def reply_schema(batch: List[Tuple[Dict[str, Any], List[str]]]) -> Dict[str, Any]:
+def reply_schema(batch: List[Tuple[Dict[str, Any], List[str]]], travel: bool = True) -> Dict[str, Any]:
     """The answer's shape for one batch, passed as `--json-schema` (see the module docstring): every event of
     the batch answered, and for each the fields of the groups asked: title and intro for facts, stars and
     reason for judgement, a route when one was asked. What the fields say is checked afterwards by
-    validate_fill, as before."""
+    validate_fill, as before. Without travel (another region than London) an answer has no route at all."""
     ids = [ev["api_id"] for ev, _need in batch]
     rules = []
     for ev, need in batch:
@@ -119,6 +119,8 @@ def reply_schema(batch: List[Tuple[Dict[str, Any], List[str]]]) -> Dict[str, Any
         "properties": {"api_id": {"type": "string", "enum": ids} if ids else _TEXT,
                        "fill": FILL_SCHEMA, "route": ROUTE_SCHEMA},
     }
+    if not travel:
+        del item["properties"]["route"]
     if rules:
         item["allOf"] = rules
     return {"type": "object", "required": ["items"],
@@ -301,6 +303,8 @@ def prompt_item(ev: Dict[str, Any], need: List[str], store: EnrichmentStore) -> 
         "audience_capacity": capacity_text(ev),
         "restrictions": [r["label"] for r in ev.get("restrictions") or []],
     }
+    if item["transit"] == "":  # a region without journeys: nothing about them goes to Claude
+        del item["transit"]
     if "facts" in need:
         item["registration_questions_en"] = [q["en"] + ("（必填）" if q["required"] else "（选填）")
                                              for q in ev.get("registration_questions") or []]
@@ -323,30 +327,34 @@ def prompt_item(ev: Dict[str, Any], need: List[str], store: EnrichmentStore) -> 
 
 
 def build_prompt(items: List[Dict[str, Any]], cfg: Dict[str, Any]) -> str:
-    origin = postcode(cfg["travel"]["tfl_from"])
+    travel = travel_enabled(cfg)  # another region than London: not a word about journeys
+    route = ["   - route：估算从邮编 %s 出发、坐公共交通、在活动开始时到达活动地点的门到门时间，写成 "
+             "route = {\"minutes\": 整数分钟, \"lines\": \"主要线路，例如 Central line → Victoria line\"}。"
+             "这是你凭对伦敦交通的了解给的估计，页面会标「AI 估计」。" % postcode(cfg["travel"]["tfl_from"])] if travel else []
     return "\n".join([
-        "你在帮一位住在伦敦的用户整理 AI 活动。下面 items 里每一项是一场活动，need 是要你补写的内容。",
+        "你在帮一位住在%s的用户整理 AI 活动。下面 items 里每一项是一场活动，need 是要你补写的内容。" % region_name(cfg),
         "",
         "规则：",
         "1. 只写 need 里列出的组：",
         "   - facts：按 field_guide 写这些字段：" + "、".join(FACT_FIELDS) + "；",
-        "   - judgement：按 preferences 写 recommendation_stars（整数 1–5）和 recommendation_reason；",
-        "   - route：估算从邮编 %s 出发、坐公共交通、在活动开始时到达活动地点的门到门时间，写成 "
-        "route = {\"minutes\": 整数分钟, \"lines\": \"主要线路，例如 Central line → Victoria line\"}。"
-        "这是你凭对伦敦交通的了解给的估计，页面会标「AI 估计」。" % origin,
+        "   - judgement：按 preferences 写 recommendation_stars（整数 1–5）和 recommendation_reason"
+        + ("；" if travel else "。"),
+        *route,
         "2. facts 只根据 description_en 和给出的信息写，不编造；描述里没有的写「未注明」。",
         "3. 「产品名」规则：" + PRODUCT_NAMES_ZH,
-        "4. 推荐理由是你的判断：结合偏好、报名状态（state_detail）、限制（restrictions）和路程；"
+        "4. 推荐理由是你的判断：结合偏好、报名状态（state_detail）"
+        + ("、限制（restrictions）和路程；" if travel else "和限制（restrictions）；") +
         "rule_stars、rule_reason 是关键词规则的初评，只供参考。"
         "理由里不要写会变的数字，比如剩几个名额、已报名多少人（「剩 18 个名额」这类）：页面另外显示实时名额，"
         "写进理由的数字过几天就不对了。报名方面只写方式，如「需审核」「已满只能候补」。",
         "5. 只输出一个 JSON 对象，不要解释，不要 Markdown 代码块：",
-        '   {"items": [{"api_id": "…", "fill": {…}, "route": {"minutes": 35, "lines": "…"}}]}',
-        "   每一项都要回答。fill 里只放 need 要求的 facts / judgement 字段；need 里没有 route 的不写 route。",
+        '   {"items": [{"api_id": "…", "fill": {…}%s}]}' % (', "route": {"minutes": 35, "lines": "…"}' if travel else ""),
+        "   每一项都要回答。fill 里只放 need 要求的 facts / judgement 字段"
+        + ("；need 里没有 route 的不写 route。" if travel else "。"),
         "   中文内容里的标点用全角（，：；？！（）），要用引号时用「」，不要用英文双引号。",
         "",
         "preferences: " + preferences_text(cfg),
-        "field_guide: " + json.dumps(FIELD_GUIDE, ensure_ascii=False),
+        "field_guide: " + json.dumps(FIELD_GUIDE if travel else FIELD_GUIDE_NO_TRAVEL, ensure_ascii=False),
         "items: " + json.dumps(items, ensure_ascii=False),
     ])
 
@@ -462,7 +470,8 @@ def fill_events(events: List[Dict[str, Any]], cfg: Dict[str, Any], store: Enrich
     for n, batch in enumerate(batches, 1):
         by_id = {ev["api_id"]: (ev, need) for ev, need in batch}
         prompt = build_prompt([prompt_item(ev, need, store) for ev, need in batch], cfg)
-        items, errors = _ask(call, prompt, batch_timeout(batch, ai), n, report, log, sleep, reply_schema(batch))
+        items, errors = _ask(call, prompt, batch_timeout(batch, ai), n, report, log, sleep,
+                             reply_schema(batch, travel_enabled(cfg)))
         if items is None:
             report["failed_calls"] += 1
             failures_in_a_row += 1
